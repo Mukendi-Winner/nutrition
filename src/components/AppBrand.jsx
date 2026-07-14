@@ -1,10 +1,10 @@
 function AppBrand() {
   return (
-    <header className="app-brand" aria-label="Nova Nutri">
+    <header className="app-brand" aria-label="Nova UNH">
       <span className="brand-mark" aria-hidden="true">
-        <span />
+        <span></span>
       </span>
-      <span>Nova Nutri</span>
+      <span>Assistant RAG</span>
     </header>
   )
 }

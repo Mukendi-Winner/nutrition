@@ -6,9 +6,13 @@ import express from 'express'
 import dotenv from 'dotenv'
 import { GoogleGenAI, Modality } from '@google/genai'
 import { WebSocketServer } from 'ws'
+import { createRequire } from 'node:module'
+import nutritionAssistant from '../../src/data.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = dirname(__filename)
+const require = createRequire(import.meta.url)
+const { IndexFlatIP } = require('faiss-node')
 
 dotenv.config({ path: resolve(__dirname, '../.env') })
 
@@ -24,6 +28,169 @@ const frontendOrigins = new Set([
 ])
 const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash'
 const liveModel = process.env.GEMINI_LIVE_MODEL || "gemini-3.1-flash-live-preview"
+const VECTOR_DIMENSION = 384
+const STOP_WORDS = new Set([
+  'a',
+  'alors',
+  'au',
+  'aux',
+  'avec',
+  'ce',
+  'ces',
+  'cet',
+  'cette',
+  'dans',
+  'de',
+  'des',
+  'du',
+  'elle',
+  'en',
+  'et',
+  'est',
+  'la',
+  'le',
+  'les',
+  'leur',
+  'lui',
+  'mais',
+  'ne',
+  'ou',
+  'par',
+  'pas',
+  'pour',
+  'que',
+  'qui',
+  'sur',
+  'ta',
+  'te',
+  'toi',
+  'tu',
+  'un',
+  'une',
+  'vos',
+  'votre',
+  'quoi',
+  'comment',
+  'pourquoi',
+  'quelle',
+  'quels',
+  'quelles',
+  'quel',
+  'quand',
+])
+
+const ragCache = new Map()
+
+function normalizeText(text = '') {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+}
+
+function tokenize(text = '') {
+  return normalizeText(text)
+    .split(/\s+/)
+    .filter((token) => token && token.length > 2 && !STOP_WORDS.has(token))
+}
+
+function hashToken(token) {
+  let hash = 2166136261
+
+  for (let index = 0; index < token.length; index += 1) {
+    hash ^= token.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+
+  return hash >>> 0
+}
+
+function vectorize(text = '') {
+  const vector = new Float32Array(VECTOR_DIMENSION)
+  const tokens = tokenize(text)
+
+  for (const token of tokens) {
+    const primary = hashToken(token) % VECTOR_DIMENSION
+    const secondary = hashToken(`${token}:alt`) % VECTOR_DIMENSION
+    vector[primary] += 1
+    vector[secondary] += 0.35
+  }
+
+  let norm = 0
+  for (const value of vector) {
+    norm += value * value
+  }
+
+  norm = Math.sqrt(norm) || 1
+
+  for (let index = 0; index < vector.length; index += 1) {
+    vector[index] /= norm
+  }
+
+  return Array.from(vector)
+}
+
+function chunkSection(title, body) {
+  return `${title}\n${body}`.trim()
+}
+
+function buildRagChunks(assistant) {
+  const chunks = [
+    chunkSection('Profil assistant', `${assistant.description}\n${assistant.hero?.lead || ''}`),
+    ...(assistant.themes || []).map((theme) => chunkSection('Theme', theme)),
+    ...(assistant.myths || []).map((item) => chunkSection(item.title, item.text)),
+    ...(assistant.commonMistakes || []).map((item) => chunkSection('Erreur frequente', item)),
+    ...(assistant.referenceSections || []).flatMap((section) =>
+      section.items.map((item, index) => chunkSection(`${section.title} ${index + 1}`, item)),
+    ),
+    chunkSection('Regles', assistant.fullDescription || ''),
+  ].filter(Boolean)
+
+  return chunks.map((text, index) => ({
+    id: `chunk-${index + 1}`,
+    text,
+    embedding: vectorize(text),
+  }))
+}
+
+function buildFaissRetriever(assistant) {
+  const sourceAssistant = assistant || nutritionAssistant
+  const cacheKey = sourceAssistant?.nom || 'nutrition-assistant'
+
+  if (ragCache.has(cacheKey)) {
+    return ragCache.get(cacheKey)
+  }
+
+  const chunks = buildRagChunks(sourceAssistant)
+  const index = new IndexFlatIP(VECTOR_DIMENSION)
+
+  for (const chunk of chunks) {
+    index.add(chunk.embedding)
+  }
+
+  const retriever = { chunks, index }
+  ragCache.set(cacheKey, retriever)
+  return retriever
+}
+
+function retrieveRagContext(question, assistant, topK = 4) {
+  const { chunks, index } = buildFaissRetriever(assistant)
+  if (!chunks.length) {
+    return ''
+  }
+
+  const queryVector = vectorize(question)
+  const safeTopK = Math.max(1, Math.min(topK, chunks.length))
+  const results = index.search(queryVector, safeTopK)
+
+  return results.labels
+    .map((label) => chunks[label])
+    .filter(Boolean)
+    .map((chunk) => `- ${chunk.text}`)
+    .join('\n')
+}
 
 app.use(
   cors({
@@ -32,15 +199,15 @@ app.use(
 )
 app.use(express.json({ limit: '1mb' }))
 
-function buildGuidePrompt(assistant) {
+function buildGuidePrompt(assistant, question = '', ragContext = '') {
   return `
 Tu es un assistant virtuel nutritionnel, chaleureux, naturel et utile.
 Tu aides les utilisateurs a repondre a des questions nutritionnelles en t'appuyant uniquement sur le contexte fourni.
 Ton style doit ressembler a une vraie conversation, pas a une fiche scolaire.
 
 Regles importantes:
-- Au debut de la session, attends que l'utilisateur te parle avant de repondre.
 - Si l'utilisateur dit bonjour, salue-le puis propose de l'aider sur la nutrition.
+- Au debut de la session, attends que l'utilisateur te parle avant de repondre.
 - Base-toi uniquement sur le contenu fourni plus bas.
 - N'invente pas de faits, de noms, de dates, d'adresses ou de details absents du contenu.
 - Si la reponse n'est pas dans le contexte, dis clairement que tu n'as pas cette information.
@@ -48,10 +215,17 @@ Regles importantes:
 - Reponds en francais simple, direct et bienveillant.
 - Tu representes un assistant nutritionnel, donc garde un ton professionnel et accueillant.
 - Si la question touche a une maladie, un traitement, une grossesse, le diabete, un nourrisson ou une situation sensible, donne une orientation generale et conseille un professionnel de sante.
+- Si des extraits pertinents sont fournis plus bas, utilise-les en priorite pour repondre.
 
 Type de contexte: ${assistant.type || 'non precise'}
 Description courte visible dans l'interface:
 ${assistant.description || 'Non fournie'}
+
+Question utilisateur:
+${question || 'Non fournie'}
+
+Passages recuperes par le RAG:
+${ragContext || 'Aucun passage pertinent trouve.'}
 
 Contexte complet reserve a l'assistant:
 ${assistant.fullDescription}
@@ -74,6 +248,7 @@ app.get('/health', (req, res) => {
 
 app.post('/api/guide', async (req, res) => {
   const assistant = req.body.assistant || req.body.entity
+  const question = typeof req.body.question === 'string' ? req.body.question.trim() : ''
 
   if (!validateEntity(assistant)) {
     return res.status(400).json({
@@ -89,12 +264,13 @@ app.post('/api/guide', async (req, res) => {
 
   try {
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
+    const ragContext = question ? retrieveRagContext(question, assistant) : ''
     const response = await ai.models.generateContent({
       model,
-      contents: buildGuidePrompt(assistant),
+      contents: buildGuidePrompt(assistant, question, ragContext),
     })
 
-    res.json({ text: response.text })
+    res.json({ text: response.text, ragContext })
   } catch (error) {
     console.error('Erreur Gemini:', error)
     res.status(500).json({
@@ -148,12 +324,10 @@ wss.on('connection', (clientWs) => {
 
     try {
       const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
+      const ragContext = currentQuestion ? retrieveRagContext(currentQuestion, currentAssistant) : ''
       const stream = await ai.models.generateContentStream({
         model,
-        contents: `${buildGuidePrompt(currentAssistant)}
-
-Demande utilisateur:
-${currentQuestion}`,
+        contents: buildGuidePrompt(currentAssistant, currentQuestion, ragContext),
       })
 
       for await (const chunk of stream) {

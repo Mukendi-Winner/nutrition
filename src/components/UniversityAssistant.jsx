@@ -50,7 +50,7 @@ function UniversityAssistant({ assistant }) {
       </div>
 
       <p className="assistant-copy">
-        Lance une conversation vocale naturelle. Lassistant utilise le contexte nutritionnel
+        Lance une conversation vocale naturelle. L'assistant utilise le contexte nutritionnel
         fourni pour repondre de facon claire et humaine.
       </p>
 

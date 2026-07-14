@@ -213,6 +213,22 @@ function speakFallback(text) {
   window.speechSynthesis.speak(utterance)
 }
 
+export function formatNutritionAnswer(text = '') {
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/```[\s\S]*?```/g, (match) => match.replace(/```/g, '').trim())
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/^\s*>\s?/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '• ')
+    .replace(/^\s*\d+\.\s+/gm, '• ')
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\*([^*]+)\*/g, '$1')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 function getBackendWsUrl() {
   const configuredBackendUrl = import.meta.env.VITE_BACKEND_URL
 
@@ -232,6 +248,61 @@ function getBackendWsUrl() {
   const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
   const host = window.location.hostname || '127.0.0.1'
   return `${protocol}://${host}:3001/guide-live`
+}
+
+function getBackendHttpUrl() {
+  const configuredBackendUrl = import.meta.env.VITE_BACKEND_URL
+
+  if (configuredBackendUrl) {
+    const url = new URL(configuredBackendUrl)
+    url.protocol = url.protocol === 'https:' ? 'https:' : 'http:'
+    url.pathname = '/api/guide'
+    url.search = ''
+    url.hash = ''
+    return url.toString()
+  }
+
+  if (!import.meta.env.DEV) {
+    return null
+  }
+
+  const protocol = window.location.protocol === 'https:' ? 'https' : 'http'
+  const host = window.location.hostname || '127.0.0.1'
+  return `${protocol}://${host}:3001/api/guide`
+}
+
+export async function askNutritionAssistant(assistant, question) {
+  const apiUrl = getBackendHttpUrl()
+
+  if (!apiUrl) {
+    throw new Error(
+      "Le backend n'est pas configure pour la production. Definis VITE_BACKEND_URL avant le deploy Netlify.",
+    )
+  }
+
+  const response = await fetch(apiUrl, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      assistant: {
+        nom: assistant.nom,
+        type: assistant.type,
+        description: assistant.description,
+        fullDescription: assistant.fullDescription,
+      },
+      question,
+    }),
+  })
+
+  const payload = await response.json().catch(() => ({}))
+
+  if (!response.ok) {
+    throw new Error(payload.error || 'Impossible de recuperer une reponse RAG.')
+  }
+
+  return payload
 }
 
 export async function startNutritionAssistant(assistant, callbacks = {}) {
