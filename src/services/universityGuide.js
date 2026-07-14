@@ -1,5 +1,5 @@
 function logGuide(message, detail, callbacks) {
-  console.log(`[Nova UNH WS] ${message}`, detail || '')
+  console.log(`[Nova Nutri WS] ${message}`, detail || '')
   callbacks?.onLog?.(message, detail)
 }
 
@@ -234,7 +234,7 @@ function getBackendWsUrl() {
   return `${protocol}://${host}:3001/guide-live`
 }
 
-export async function startUniversityGuide(entity, callbacks = {}) {
+export async function startNutritionAssistant(assistant, callbacks = {}) {
   const wsUrl = getBackendWsUrl()
 
   if (!wsUrl) {
@@ -256,7 +256,7 @@ export async function startUniversityGuide(entity, callbacks = {}) {
   let hasAudio = false
   let isStopped = false
 
-  logGuide('Connexion au backend...', { wsUrl, entity: entity.nom }, callbacks)
+  logGuide('Connexion au backend...', { wsUrl, assistant: assistant.nom }, callbacks)
   await audioQueue.unlock(callbacks)
 
   socket.addEventListener('open', async () => {
@@ -266,11 +266,11 @@ export async function startUniversityGuide(entity, callbacks = {}) {
     socket.send(
       JSON.stringify({
         type: 'start',
-        entity: {
-          nom: entity.nom,
-          type: entity.type,
-          description: entity.description,
-          fullDescription: entity.fullDescription,
+        assistant: {
+          nom: assistant.nom,
+          type: assistant.type,
+          description: assistant.description,
+          fullDescription: assistant.fullDescription,
         },
       }),
     )
@@ -284,7 +284,7 @@ export async function startUniversityGuide(entity, callbacks = {}) {
       alert("Le micro n'est pas accessible. Autorise le micro dans le navigateur.")
     }
 
-    logGuide("Contexte de l'entite envoye au backend.", { entity: entity.nom }, callbacks)
+    logGuide('Contexte de lassistant envoye au backend.', { assistant: assistant.nom }, callbacks)
   })
 
   socket.addEventListener('message', async (event) => {
@@ -374,3 +374,5 @@ export async function startUniversityGuide(entity, callbacks = {}) {
     },
   }
 }
+
+export { startNutritionAssistant as startUniversityGuide }

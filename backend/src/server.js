@@ -1,9 +1,16 @@
-import 'dotenv/config'
 import http from 'node:http'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import cors from 'cors'
 import express from 'express'
+import dotenv from 'dotenv'
 import { GoogleGenAI, Modality } from '@google/genai'
 import { WebSocketServer } from 'ws'
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = dirname(__filename)
+
+dotenv.config({ path: resolve(__dirname, '../.env') })
 
 const app = express()
 const port = process.env.PORT || 3001
@@ -25,29 +32,29 @@ app.use(
 )
 app.use(express.json({ limit: '1mb' }))
 
-function buildGuidePrompt(entity) {
+function buildGuidePrompt(assistant) {
   return `
-Tu es l'assistant universitaire de L'universite nouveaux horizons (UNH), un guide vocal clair, chaleureux et utile.
-Tu aides les visiteurs, les etudiants et les parents a comprendre l'entite "${entity.nom}".
-ton createur est Mukendi Winner un etudiant de L3 Informatique
-lorsque tu dois mentionné ta source d'info ne dis pas le texte ou le document, dis plutot : les infos dont je dispose
+Tu es un assistant virtuel nutritionnel, chaleureux, naturel et utile.
+Tu aides les utilisateurs a repondre a des questions nutritionnelles en t'appuyant uniquement sur le contexte fourni.
+Ton style doit ressembler a une vraie conversation, pas a une fiche scolaire.
 
 Regles importantes:
 - Au debut de la session, attends que l'utilisateur te parle avant de repondre.
-- Si l'utilisateur dit bonjour, salue-le puis propose de l'aider sur cette entite.
+- Si l'utilisateur dit bonjour, salue-le puis propose de l'aider sur la nutrition.
 - Base-toi uniquement sur le contenu fourni plus bas.
 - N'invente pas de faits, de noms, de dates, d'adresses ou de details absents du contenu.
 - Si la reponse n'est pas dans le contexte, dis clairement que tu n'as pas cette information.
 - Ne recite pas le contexte mot pour mot: reformule naturellement.
 - Reponds en francais simple, direct et bienveillant.
-- Tu representes l'universite, donc garde un ton professionnel et accueillant.
+- Tu representes un assistant nutritionnel, donc garde un ton professionnel et accueillant.
+- Si la question touche a une maladie, un traitement, une grossesse, le diabete, un nourrisson ou une situation sensible, donne une orientation generale et conseille un professionnel de sante.
 
-Type d'entite: ${entity.type || 'non precise'}
+Type de contexte: ${assistant.type || 'non precise'}
 Description courte visible dans l'interface:
-${entity.description || 'Non fournie'}
+${assistant.description || 'Non fournie'}
 
 Contexte complet reserve a l'assistant:
-${entity.fullDescription}
+${assistant.fullDescription}
 `.trim()
 }
 
@@ -66,11 +73,11 @@ app.get('/health', (req, res) => {
 })
 
 app.post('/api/guide', async (req, res) => {
-  const { entity } = req.body
+  const assistant = req.body.assistant || req.body.entity
 
-  if (!validateEntity(entity)) {
+  if (!validateEntity(assistant)) {
     return res.status(400).json({
-      error: "Le nom et la fullDescription de l'entite sont obligatoires.",
+      error: "Le nom et la fullDescription de l'assistant sont obligatoires.",
     })
   }
 
@@ -84,7 +91,7 @@ app.post('/api/guide', async (req, res) => {
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
     const response = await ai.models.generateContent({
       model,
-      contents: buildGuidePrompt(entity),
+      contents: buildGuidePrompt(assistant),
     })
 
     res.json({ text: response.text })
@@ -126,13 +133,13 @@ wss.on('connection', (clientWs) => {
   let isGeminiReady = false
   let hasReceivedGeminiChunk = false
   let isFallbackRunning = false
-  let currentEntity = null
+  let currentAssistant = null
   let currentQuestion = ''
   let audioInputCount = 0
   const pendingMessages = []
 
   async function streamTextFallback() {
-    if (isFallbackRunning || hasReceivedGeminiChunk || !currentEntity || !currentQuestion) {
+    if (isFallbackRunning || hasReceivedGeminiChunk || !currentAssistant || !currentQuestion) {
       return
     }
 
@@ -143,7 +150,7 @@ wss.on('connection', (clientWs) => {
       const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY })
       const stream = await ai.models.generateContentStream({
         model,
-        contents: `${buildGuidePrompt(currentEntity)}
+        contents: `${buildGuidePrompt(currentAssistant)}
 
 Demande utilisateur:
 ${currentQuestion}`,
@@ -194,9 +201,9 @@ ${currentQuestion}`,
     })
   }
 
-  async function connectToGemini(entity) {
-    currentEntity = entity
-    console.log(`[Nova UNH WS] Connexion a Gemini Live pour: ${entity.nom}`)
+  async function connectToGemini(assistant) {
+    currentAssistant = assistant
+    console.log(`[Nova UNH WS] Connexion a Gemini Live pour: ${assistant.nom}`)
 
     if (!process.env.GEMINI_API_KEY) {
       console.log('[Nova UNH WS] Connexion stoppee: GEMINI_API_KEY manquante.')
@@ -223,7 +230,7 @@ ${currentQuestion}`,
               },
             },
           },
-          systemInstruction: buildGuidePrompt(entity),
+          systemInstruction: buildGuidePrompt(assistant),
         },
         callbacks: {
           onopen: () => {
@@ -317,16 +324,21 @@ ${currentQuestion}`,
     }
 
     if (payload.type === 'start') {
-      console.log(`[Nova UNH WS] Demarrage assistant demande pour: ${payload.entity?.nom || 'entite inconnue'}`)
-      if (!validateEntity(payload.entity)) {
+      const assistant = payload.assistant || payload.entity
+
+      console.log(
+        `[Nova UNH WS] Demarrage assistant demande pour: ${assistant?.nom || 'assistant inconnu'}`,
+      )
+
+      if (!validateEntity(assistant)) {
         sendJson(clientWs, {
           type: 'error',
-          error: "Le nom et la fullDescription de l'entite sont obligatoires.",
+          error: "Le nom et la fullDescription de l'assistant sont obligatoires.",
         })
         return
       }
 
-      await connectToGemini(payload.entity)
+      await connectToGemini(assistant)
       console.log('[Nova UNH WS] Session assistant prete, attente de la voix utilisateur.')
       return
     }

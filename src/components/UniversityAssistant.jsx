@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
-import { startUniversityGuide } from '../services/universityGuide.js'
+import { startNutritionAssistant } from '../services/universityGuide.js'
 
-function UniversityAssistant({ entity }) {
+function UniversityAssistant({ assistant }) {
   const [guideStatus, setGuideStatus] = useState('idle')
   const guideSessionRef = useRef(null)
 
@@ -19,9 +19,9 @@ function UniversityAssistant({ entity }) {
 
     setGuideStatus('connecting')
 
-    guideSessionRef.current = await startUniversityGuide(entity, {
+    guideSessionRef.current = await startNutritionAssistant(assistant, {
       onStatus: setGuideStatus,
-      onLog: (message, detail) => console.log(`[Nova UNH] ${message}`, detail || ''),
+      onLog: (message, detail) => console.log(`[Nova Nutri] ${message}`, detail || ''),
       onClose: () => {
         guideSessionRef.current = null
       },
@@ -29,23 +29,31 @@ function UniversityAssistant({ entity }) {
   }
 
   const guideLabel = {
-    idle: "parler a l'assistant UNH",
-    connecting: "connexion a l'assistant...",
-    listening: "arreter l'assistant",
-    answering: "l'assistant repond...",
-    speaking: "l'assistant parle...",
-    error: "reessayer avec l'assistant",
+    idle: "parler a l'assistant",
+    connecting: 'connexion en cours...',
+    listening: 'arreter la discussion',
+    answering: 'il cherche la bonne reponse...',
+    speaking: 'il repond...',
+    error: 'reessayer',
   }[guideStatus]
 
   return (
-    <section className="assistant-panel" aria-label="Assistant universitaire">
+    <section className="assistant-panel" aria-label="Assistant nutritionnel">
       <div className="assistant-heading">
-        <span className="assistant-mark" aria-hidden="true">UNH</span>
+        <span className="assistant-mark" aria-hidden="true">
+          N
+        </span>
         <div>
-          <p>Assistant de l'universite</p>
-          <h2>Discussion sur {entity.nom}</h2>
+          <p>Assistant nutritionnel</p>
+          <h2>{assistant.nom}</h2>
         </div>
       </div>
+
+      <p className="assistant-copy">
+        Lance une conversation vocale naturelle. Lassistant utilise le contexte nutritionnel
+        fourni pour repondre de facon claire et humaine.
+      </p>
+
       <button
         className={`guide-button guide-button--${guideStatus}`}
         type="button"
